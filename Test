@@ -1,0 +1,106 @@
+
+import boto3
+import json
+
+REGION = "us-gov-east-1"
+CLUSTER = "esf-runner-agent-test-cluster"
+
+NODEGROUPS = [
+    "esf-test-gl-controller-nodegroup1",
+    "esf-test-gl-runner-nodegroup1",
+    "esf-test-gha-controller-nodegroup1",
+    "esf-test-gha-runner-nodegroup"
+]
+
+STARTUP_SIZE = 1
+SHUTDOWN_SIZE = 0
+
+eks = boto3.client("eks", region_name=REGION)
+
+
+def lambda_handler(event, context):
+
+    action = event.get("action", "status")
+    execute = event.get("execute", False) is True
+
+    if action not in ("status", "scale-up", "scale-down"):
+        raise ValueError("Invalid action")
+
+    target = {
+        "scale-up": STARTUP_SIZE,
+        "scale-down": SHUTDOWN_SIZE
+    }.get(action)
+
+    results = []
+    errors = []
+
+    # Preflight: inspect all node groups before making changes
+    for name in NODEGROUPS:
+
+        nodegroup = eks.describe_nodegroup(
+            clusterName=CLUSTER,
+            nodegroupName=name
+        )["nodegroup"]
+
+        current = nodegroup["scalingConfig"]
+
+        result = {
+            "nodegroup": name,
+            "status": nodegroup["status"],
+            "current": current
+        }
+
+        if action != "status":
+
+            result["proposed"] = {
+                **current,
+                "desiredSize": target
+            }
+
+            if nodegroup["status"] != "ACTIVE":
+                errors.append(f"{name}: Not ACTIVE")
+
+            if not current["minSize"] <= target <= current["maxSize"]:
+                errors.append(f"{name}: Invalid scaling limits")
+
+            if current["desiredSize"] not in (0, 1):
+                errors.append(f"{name}: Unexpected desired size")
+
+        results.append(result)
+
+    if errors:
+        raise RuntimeError(json.dumps(errors))
+
+    # Execute only after all node groups pass preflight
+    for result in results:
+
+        if action == "status":
+            result["result"] = "STATUS_ONLY"
+
+        elif result["current"]["desiredSize"] == target:
+            result["result"] = "NO_CHANGE_REQUIRED"
+
+        elif not execute:
+            result["result"] = "DRY_RUN"
+
+        else:
+            update = eks.update_nodegroup_config(
+                clusterName=CLUSTER,
+                nodegroupName=result["nodegroup"],
+                scalingConfig={
+                    "desiredSize": target
+                }
+            )
+
+            result["result"] = "UPDATE_SUBMITTED"
+            result["update_id"] = update["update"]["id"]
+            result["update_status"] = update["update"]["status"]
+
+        print(json.dumps(result))
+
+    return {
+        "action": action,
+        "cluster": CLUSTER,
+        "execute": execute,
+        "nodegroups": results
+    }
