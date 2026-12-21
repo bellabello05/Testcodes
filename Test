@@ -3,17 +3,24 @@ import boto3
 import json
 
 REGION = "us-gov-east-1"
-CLUSTER = "esf-runner-agent-test-cluster"
 
-NODEGROUPS = [
-    "esf-test-gl-controller-nodegroup1",
-    "esf-test-gl-runner-nodegroup1",
-    "esf-test-gha-controller-nodegroup1",
-    "esf-test-gha-runner-nodegroup"
-]
+# Node group configuration:
+# nodegroup: (startup desired size, startup minimum size)
 
-STARTUP_SIZE = 1
-SHUTDOWN_SIZE = 0
+CLUSTERS = {
+    "esf-runner-agent-test-cluster": {
+        "esf-test-gl-controller-nodegroup1": (1, 0),
+        "esf-test-gl-runner-nodegroup1": (1, 0),
+        "esf-test-gha-controller-nodegroup1": (1, 0),
+        "esf-test-gha-runner-nodegroup": (1, 0),
+        "esf-test-jenkins-agents-nodegroup": (1, 0),
+        "esf-test-bottlerocket-certs": (0, 0)
+    },
+    "esf-infra-test-cluster": {
+        "esf-test-gl-nodegroup1": (2, 0),
+        "esf-test-argocd-nodegroup1": (2, 2)
+    }
+}
 
 eks = boto3.client("eks", region_name=REGION)
 
@@ -26,81 +33,100 @@ def lambda_handler(event, context):
     if action not in ("status", "scale-up", "scale-down"):
         raise ValueError("Invalid action")
 
-    target = {
-        "scale-up": STARTUP_SIZE,
-        "scale-down": SHUTDOWN_SIZE
-    }.get(action)
-
     results = []
     errors = []
 
-    # Preflight: inspect all node groups before making changes
-    for name in NODEGROUPS:
+    # Phase 1: Read and validate all node groups
+    for cluster, nodegroups in CLUSTERS.items():
 
-        nodegroup = eks.describe_nodegroup(
-            clusterName=CLUSTER,
-            nodegroupName=name
-        )["nodegroup"]
+        for name, config in nodegroups.items():
 
-        current = nodegroup["scalingConfig"]
+            startup_size, startup_min = config
 
-        result = {
-            "nodegroup": name,
-            "status": nodegroup["status"],
-            "current": current
-        }
+            nodegroup = eks.describe_nodegroup(
+                clusterName=cluster,
+                nodegroupName=name
+            )["nodegroup"]
 
-        if action != "status":
+            current = nodegroup["scalingConfig"]
 
-            result["proposed"] = {
-                **current,
-                "desiredSize": target
+            result = {
+                "cluster": cluster,
+                "nodegroup": name,
+                "status": nodegroup["status"],
+                "current": current
             }
 
+            results.append(result)
+
+            if action == "status":
+                result["result"] = "STATUS_ONLY"
+                continue
+
+            proposed = {
+                "minSize": startup_min if action == "scale-up" else 0,
+                "maxSize": current["maxSize"],
+                "desiredSize": startup_size if action == "scale-up" else 0
+            }
+
+            result["proposed"] = proposed
+
             if nodegroup["status"] != "ACTIVE":
-                errors.append(f"{name}: Not ACTIVE")
+                result["result"] = "NOT_ACTIVE"
+                errors.append(f"{cluster}/{name}: Not ACTIVE")
+                continue
 
-            if not current["minSize"] <= target <= current["maxSize"]:
-                errors.append(f"{name}: Invalid scaling limits")
+            if not (
+                0 <= proposed["minSize"]
+                <= proposed["desiredSize"]
+                <= proposed["maxSize"]
+            ):
+                result["result"] = "INVALID_SCALING_LIMITS"
+                errors.append(f"{cluster}/{name}: Invalid scaling limits")
+                continue
 
-            if current["desiredSize"] not in (0, 1):
-                errors.append(f"{name}: Unexpected desired size")
-
-        results.append(result)
+            if current == proposed:
+                result["result"] = "NO_CHANGE_REQUIRED"
+            elif not execute:
+                result["result"] = "DRY_RUN"
+            else:
+                result["result"] = "READY_TO_UPDATE"
 
     if errors:
+        print(json.dumps(results, indent=2))
         raise RuntimeError(json.dumps(errors))
 
-    # Execute only after all node groups pass preflight
+    # Phase 2: Submit validated updates
     for result in results:
 
-        if action == "status":
-            result["result"] = "STATUS_ONLY"
+        if result["result"] != "READY_TO_UPDATE":
+            continue
 
-        elif result["current"]["desiredSize"] == target:
-            result["result"] = "NO_CHANGE_REQUIRED"
-
-        elif not execute:
-            result["result"] = "DRY_RUN"
-
-        else:
+        try:
             update = eks.update_nodegroup_config(
-                clusterName=CLUSTER,
+                clusterName=result["cluster"],
                 nodegroupName=result["nodegroup"],
-                scalingConfig={
-                    "desiredSize": target
-                }
+                scalingConfig=result["proposed"]
             )
 
             result["result"] = "UPDATE_SUBMITTED"
             result["update_id"] = update["update"]["id"]
             result["update_status"] = update["update"]["status"]
 
-        print(json.dumps(result))
+        except Exception as error:
+            result["result"] = "ERROR"
+            result["error"] = str(error)
+            errors.append(str(error))
 
-    return {
+    response = {
         "action": action,
-        "cluster": CLUSTER,
         "execute": execute,
         "nodegroups": results
     }
+
+    print(json.dumps(response, indent=2))
+
+    if errors:
+        raise RuntimeError(json.dumps(errors))
+
+    return response
