@@ -1,7 +1,15 @@
-Although the ApplicationSet controller provides automated Application discovery and generation, the ApplicationSet configuration itself requires a separate reconciliation mechanism.
+Production Implementation
 
-To eliminate the requirement to manually reapply the ApplicationSet manifest following configuration changes, a bootstrap Application was introduced.
+Unlike the test environment, where the ApplicationSet controller was enabled through a Helm upgrade and the ApplicationSet was initially registered manually for proof-of-concept validation, the production environment will incorporate these components during the initial Argo CD deployment.
 
-The bootstrap Application monitors the ApplicationSet configuration stored in GitHub and automatically synchronizes approved changes to the infrastructure EKS cluster.
+The proposed production implementation will follow the sequence below:
 
-This establishes a layered GitOps management model in which the bootstrap Application manages the ApplicationSet, the ApplicationSet manages generated Applications, and the generated Applications manage the destination Kubernetes workloads.
+1. Install Argo CD with the ApplicationSet controller enabled and the required compatible CRDs installed.
+2. Configure the required repository authentication, AWS IAM permissions, destination cluster registration, and production-specific configurations.
+3. Commit the production ApplicationSet, Application definitions, Helm values, and bootstrap configuration to the approved GitHub branch.
+4. Perform a one-time registration of the bootstrap Application in the production infrastructure EKS cluster.
+5. Allow the bootstrap Application to automatically create and synchronize the ApplicationSet.
+6. Allow the ApplicationSet controller to discover and generate the production Applications.
+7. Review and synchronize the generated Applications according to the approved production synchronization policy.
+
+This approach eliminates the need to manually register the ApplicationSet or individual workload Applications during the initial deployment. It also reduces unnecessary Helm upgrades, configuration changes, and operational overhead by establishing the intended GitOps architecture from the beginning.
