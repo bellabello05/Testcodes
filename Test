@@ -4,12 +4,15 @@ Unlike the test environment, where the ApplicationSet controller was enabled thr
 
 The proposed production implementation will follow the sequence below:
 
-1. Install Argo CD with the ApplicationSet controller enabled and the required compatible CRDs installed.
-2. Configure the required repository authentication, AWS IAM permissions, destination cluster registration, and production-specific configurations.
-3. Commit the production ApplicationSet, Application definitions, Helm values, and bootstrap configuration to the approved GitHub branch.
+1. Install Argo CD using the approved Helm chart and Iron Bank images, with the ApplicationSet controller enabled and compatible CRDs installed.
+2. Verify that all Argo CD components are operational and configure the required repository authentication, registry credentials, AWS IAM permissions, Kubernetes RBAC, AppProject permissions, and destination EKS cluster registration.
+3. Commit the production ApplicationSet, Application definitions, Helm values, and bootstrap Application configuration to the approved GitHub branch.
 4. Perform a one-time registration of the bootstrap Application in the production infrastructure EKS cluster.
-5. Allow the bootstrap Application to automatically create and synchronize the ApplicationSet.
-6. Allow the ApplicationSet controller to discover and generate the production Applications.
-7. Review and synchronize the generated Applications according to the approved production synchronization policy.
+5. Allow the bootstrap Application, with automated synchronization enabled, to create and reconcile the ApplicationSet.
+6. Allow the ApplicationSet controller to discover the matching configuration files in GitHub and automatically generate the production Argo CD Applications.
+7. Review the generated Applications and desired Kubernetes manifests, and perform workload synchronization according to the approved production synchronization policy.
+8. Validate Application health, synchronization status, Kubernetes workloads, GitLab Runner connectivity, and CI/CD job execution.
 
 This approach eliminates the need to manually register the ApplicationSet or individual workload Applications during the initial deployment. It also reduces unnecessary Helm upgrades, configuration changes, and operational overhead by establishing the intended GitOps architecture from the beginning.
+
+Subsequent Application onboarding and supported configuration changes can be performed directly through GitHub without requiring individual Application manifests to be manually applied to Kubernetes.
