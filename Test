@@ -1,214 +1,156 @@
-ESF Test Environment: Automated EKS Node Group Scaling
+Upgrade Planning and Risk Assessment
 
-1. Overview
+Before performing a Sonatype IQ upgrade, the application administrator must evaluate the proposed change, associated risks, operational dependencies, and available recovery options.
 
-This solution automates the scaling of Amazon EKS Managed Node Groups (MNGs) within the ESF AWS Test environment to reduce unnecessary EC2 compute costs during non-business hours, weekends, and holiday breaks.
+Patch vs. Full Upgrade Decision
 
-The automation utilizes AWS Lambda, Amazon EventBridge Scheduler, and the AWS EKS API to adjust node group capacity without requiring manual intervention.
+* Review the target release notes, compatibility requirements, and vendor recommendations.
+* Determine whether a patch or full upgrade is appropriate based on security fixes, functional changes, compatibility, and recovery risk.
+* Document the justification for the selected upgrade method.
+* Identify any changes requiring additional preparation, including Java upgrades, database migrations, and Windows service configuration.
+* Complete testing in the appropriate non-production environment before implementing the production change.
 
-Environment: Test
-AWS Region: us-gov-east-1
-Implementation Date: December 2026
-Status: Implemented and successfully tested
+Upgrade Strategy: [Patch / Full Upgrade]
 
-2. Solution Architecture
+Reason for Selection: [Document justification]
 
-AWS Service	Purpose
-AWS Lambda	Executes the Python scaling script
-EventBridge Scheduler	Triggers scheduled scale-up and scale-down operations
-Amazon EKS	Manages node group scaling configurations
-IAM	Provides resource-specific permissions
-CloudWatch	Captures Lambda execution logs
-CloudTrail	Provides auditing of AWS API activity
+Maintenance Window and Scheduling
 
-Execution Flow:
+Prior to scheduling the upgrade:
 
-EventBridge Scheduler → Lambda → EKS API → Auto Scaling Groups → EC2 Instances
+* [ ]	Review holidays, weekends, and applicable maintenance blackout periods.
+* [ ]	Ensure the upgrade does not conflict with other scheduled ESF application or infrastructure changes.
+* [ ]	Coordinate with teams responsible for dependent services.
+* [ ]	Confirm sufficient time for implementation, testing, and recovery.
+* [ ]	Verify that technical support and recovery personnel will be available throughout the maintenance window.
+* [ ]	Review the applicable infrastructure restoration SLA.
 
-Lambda execution results are recorded in CloudWatch Logs.
+Maintenance Window: [Date / Time / Time Zone]
 
-3. Managed Node Group Configuration
+Expected Outage Duration: [Duration]
 
-The following clusters and managed node groups are managed through a single Lambda function.
+Recovery Deadline: [Time]
 
-esf-runner-agent-test-cluster
+Roles, Responsibilities, and Technical Readiness
 
-Managed Node Group	Startup	Shutdown
-esf-test-gl-controller-nodegroup1	1	0
-esf-test-gl-runner-nodegroup1	1	0
-esf-test-gha-controller-nodegroup1	1	0
-esf-test-gha-runner-nodegroup	1	0
-esf-test-jenkins-agents-nodegroup	1	0
-esf-test-bottlerocket-certs	0	0
+The upgrade must be performed by an engineer familiar with the Sonatype IQ environment and the approved upgrade procedure.
 
-esf-infra-test-cluster
+Before executing the upgrade:
 
-Managed Node Group	Startup	Shutdown
-esf-test-gl-nodegroup1	2	0
-esf-test-argocd-nodegroup1	2	0
+* [ ]	Confirm the assigned engineer has reviewed and understands the documented upgrade instructions.
+* [ ]	Review any unfamiliar commands, database operations, or configuration changes with an experienced team member.
+* [ ]	Confirm the availability of senior engineering support.
+* [ ]	Identify infrastructure and database recovery contacts.
+* [ ]	Verify all required permissions and access are available.
+* [ ]	Identify a primary and backup contact responsible for notifying users of outages, unexpected delays, and restoration.
+* [ ]	Verify that the approved upgrade script or runbook is available and has been reviewed.
 
-A total of eight managed node groups are managed by the automation, with nine worker nodes expected under the standard startup configuration.
+Responsibility	Assigned Contact
+Primary Upgrade Engineer	[Name]
+Secondary / Senior Engineer	[Name]
+Application Owner	[Name]
+Product Owner	[Name]
+Database / Infrastructure Support	[Team / Contact]
+User Communications	[Primary / Backup]
 
-The Bottlerocket certificates node group remains at zero capacity.
+Backup, Snapshot, and Recovery Readiness
 
-4. Lambda Configuration
+A recovery plan must be confirmed before executing any production upgrade.
 
-Function Name: ESF-Test-EKS-MNG-Scheduler
+Pre-Upgrade Backup Checklist
 
-Runtime: Python 3.13
+* [ ]	Confirm the latest known-good backup is available.
+* [ ]	Confirm the Sonatype IQ installation files and configurations are included.
+* [ ]	Confirm the Sonatype IQ working directory and report data are included.
+* [ ]	Confirm the associated PostgreSQL database has been backed up using an approved method.
+* [ ]	Coordinate database and filesystem backup timing to maintain consistency.
+* [ ]	Confirm the VM snapshot is complete, if applicable.
+* [ ]	Verify sufficient storage is available for the upgrade and potential recovery.
+* [ ]	Confirm the backup location and access permissions.
+* [ ]	Verify the documented recovery procedure and responsible recovery team.
 
-The Lambda function supports the following operations:
+Backup Completion Time: [Timestamp]
 
-* Retrieve current node group status and scaling configurations.
-* Perform dry-run validation without modifying resources.
-* Scale managed node groups down to zero.
-* Restore managed node groups to their predefined startup capacity.
-* Validate scaling limits and node group status before submitting updates.
-* Skip node groups already at their intended capacity.
-* Record execution results and errors in CloudWatch.
+Snapshot Reference: [Reference]
 
-The existing maximum capacity for each managed node group is preserved.
+Database Backup Reference: [Reference]
 
-IAM Permissions
+Recovery Owner: [Name / Team]
 
-The Lambda execution role is configured with the following EKS permissions, scoped to the applicable test environment managed node group ARNs:
+Estimated Recovery Time: [Duration]
 
-* eks:DescribeNodegroup
-* eks:UpdateNodegroupConfig
+A VM snapshot or application JAR backup alone must not be assumed to provide complete application recovery. Restoration must account for the compatible database, application binaries, configuration, and application data.
 
-The execution role also has permissions to write to CloudWatch Logs.
+Go / No-Go Decision and Rollback Criteria
 
-5. EventBridge Scheduler Configuration
+The production upgrade may proceed only after the required pre-upgrade checks have been completed successfully.
 
-Recurring Schedules
+Go Criteria
 
-Configuration	Scale Up	Scale Down
-Schedule Name	ESF-Test-MNG-ScaleUp-Recurring	ESF-Test-MNG-ScaleDown-Recurring
-Time	7:00 AM	8:00 PM
-Frequency	Monday to Friday	Monday to Friday
-Time Zone	America/New_York	America/New_York
-Cron Expression	0 7 ? * MON-FRI *	0 20 ? * MON-FRI *
-Flexible Time Window	Off	Off
+* [ ]	Test environment upgrade completed successfully.
+* [ ]	Production prerequisites and compatibility requirements verified.
+* [ ]	Required backups and recovery arrangements confirmed.
+* [ ]	Maintenance window and change authorization approved.
+* [ ]	Primary engineer and technical support contacts available.
+* [ ]	Application and system health checks completed.
+* [ ]	Recovery procedure and escalation contacts confirmed.
 
-The recurring schedules are designed to keep worker nodes running during business hours and scaled down overnight and throughout the weekend.
+Go / No-Go Approval: [Approver / Date]
 
-Holiday Schedules
+Rollback Decision Criteria
 
-One-time EventBridge schedules are configured to scale down and restore the test environment during extended holiday breaks.
+Stop the upgrade and initiate the approved escalation or recovery process if:
 
-Recurring schedules should remain disabled during an overlapping holiday shutdown period and be re-enabled when normal operations resume.
+* The application fails to start or cannot complete its upgrade migration.
+* Critical application functions fail validation.
+* Unexpected database or configuration errors occur.
+* Recovery cannot be completed within the approved maintenance window.
+* A significant operational issue is identified that prevents safe continuation.
 
-6. Manual Execution and Testing
+The designated decision authority must approve the appropriate rollback or recovery action. Recovery must follow the documented procedure and restore compatible versions of all affected components.
 
-Navigate to:
+Lessons Learned From the GitHub 3.14.17 Upgrade Postmortem
 
-AWS Lambda > ESF-Test-EKS-MNG-Scheduler > Test
+The August 2025 GitHub 3.14.17 hot patch incident identified several process improvements applicable to Sonatype IQ upgrade activities.
 
-The following JSON payloads can be used to manually invoke the function.
+The following preventive controls have been incorporated:
 
-Status Check
+1. Upgrade Method Selection: Evaluate whether a patch or full upgrade is the safer and more appropriate approach.
+2. Procedure Compliance: Ensure required steps are completed in their approved sequence. Any deviations must be reviewed before proceeding.
+3. Scheduling: Account for holidays, weekends, blackout periods, and applicable restoration SLAs.
+4. Engineer Readiness: Confirm the engineer understands the procedure and has access to experienced technical support.
+5. Recovery Preparation: Verify backups, snapshots, restoration procedures, and recovery ownership before production execution.
+6. Communication: Establish responsible contacts for outage notifications and status updates.
+7. Validation: Verify the application and monitoring systems accurately reflect service availability after the upgrade.
 
-{"action": "status"}
+These controls are intended to reduce the likelihood of unsuccessful upgrades and minimize service interruptions when unexpected issues occur.
 
-Scale-Down Dry Run
+Reference: ESF Blameless Postmortem, 20250829 GitHub 3.14.17 Hot Patch Upgrade.
 
-{"action": "scale-down", "execute": false}
+Procedure Review, Approval, and Training
 
-Scale-Up Dry Run
+The Sonatype IQ upgrade procedure must be reviewed by the application and product owners prior to final approval.
 
-{"action": "scale-up", "execute": false}
+Review and Approval
 
-Scale-Down Live
+Reviewer	Status	Date
+Application Owner	Pending	TBD
+Product Owner	Pending	TBD
+Technical Reviewer	Pending	TBD
 
-{"action": "scale-down", "execute": true}
+Team Review and Training
 
-Scale-Up Live
+* [ ]	Review the procedure with the ESF team.
+* [ ]	Incorporate feedback from application and product owners.
+* [ ]	Confirm the approved execution script or runbook is linked.
+* [ ]	Review escalation and recovery responsibilities.
+* [ ]	Publish the approved procedure in Confluence.
+* [ ]	Conduct a team walkthrough or training session.
+* [ ]	Record training completion or team acknowledgement.
+* [ ]	Link the approved procedure to Jira NGA-10168.
 
-{"action": "scale-up", "execute": true}
+Procedure Approval Date: [Date]
 
-Setting execute to false allows validation without modifying AWS resources.
+Team Review / Training Date: [Date]
 
-7. Validation and Monitoring
-
-Following a scaling operation, verify the managed node group configuration through the AWS EKS console.
-
-AWS Console: EKS > Clusters > Target Cluster > Compute
-
-The following Kubernetes commands can also be used to validate cluster recovery:
-
-* kubectl config current-context
-* kubectl get nodes -L eks.amazonaws.com/nodegroup
-* kubectl get deployments -A
-* kubectl get daemonsets -A
-* kubectl get pods -A
-* kubectl get pdb -A
-* kubectl get events -A --sort-by=.lastTimestamp
-
-CloudWatch Logs
-
-Navigate to:
-
-CloudWatch > Log groups > /aws/lambda/ESF-Test-EKS-MNG-Scheduler
-
-Common execution results include:
-
-Result	Description
-STATUS_ONLY	Current configuration retrieved
-DRY_RUN	Proposed configuration validated
-NO_CHANGE_REQUIRED	Node group already at target capacity
-UPDATE_SUBMITTED	Scaling request accepted by EKS
-ERROR	Scaling operation encountered an error
-
-An UPDATE_SUBMITTED result indicates that AWS accepted the request. Verify actual node capacity and workload readiness to confirm completion.
-
-8. Standalone GitHub RHEL9 Auto Scaling Group
-
-The github-rhel9-runners Auto Scaling Group is managed separately through native EC2 Auto Scaling scheduled actions.
-
-Scheduled Action	Time (ET)	Desired Capacity
-OFF_9PM_EST	9:00 PM daily	0
-ON_7AM_EST	7:20 AM, Monday to Friday	1
-
-This ASG is not managed by the EKS Lambda function. Its existing scheduled actions must be coordinated separately during holiday shutdowns.
-
-9. Troubleshooting and Recovery
-
-Issue	Resolution
-AccessDeniedException	Verify Lambda IAM permissions and node group ARNs
-Invalid scaling limits	Verify minimum, desired, and maximum capacity
-Node group not ACTIVE	Check for an ongoing EKS configuration update
-Node stuck in SchedulingDisabled	Review EKS update history and ASG activity
-Pending pods after startup	Check node readiness, scheduling constraints, and pod events
-Scheduled execution failure	Review EventBridge configuration and CloudWatch Logs
-
-If automated startup fails, manually execute the Scale-Up Live Lambda test event or restore the desired capacity through the EKS console.
-
-10. Operational Considerations
-
-* Confirm no active CI/CD jobs or critical workloads before shutdown.
-* Scaling desired capacity to zero terminates worker instances rather than stopping them.
-* Direct managed node group scaling does not guarantee that Pod Disruption Budgets are honored.
-* EKS control planes remain operational and billable while worker nodes are scaled down.
-* Kubernetes workloads are expected to be unavailable or Pending while all worker nodes are removed.
-* Validate application readiness and runner functionality after startup.
-* This implementation is currently limited to the test environment.
-
-11. Testing Results
-
-The following activities were successfully performed during implementation:
-
-* Manual managed node group scaling.
-* Lambda status and dry-run validation.
-* Lambda live scale-up and scale-down.
-* EventBridge scheduled invocation testing.
-* Full runner cluster worker node shutdown.
-* Multi-cluster Lambda scaling.
-* Kubernetes node and deployment recovery validation.
-* CloudWatch execution log verification.
-
-12. References
-
-* AWS EKS Managed Node Groups
-* Updating EKS Managed Node Groups
-* Amazon EventBridge Scheduler
-* EC2 Auto Scaling Scheduled Scaling
+Final Document Version: [Version]
