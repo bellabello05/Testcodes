@@ -1,156 +1,71 @@
-Upgrade Planning and Risk Assessment
+python - <<'PY'
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
-Before performing a Sonatype IQ upgrade, the application administrator must evaluate the proposed change, associated risks, operational dependencies, and available recovery options.
+script = Path("admin/CMmetrics/iq-cm-metrics-summary.py").resolve()
 
-Patch vs. Full Upgrade Decision
+now = datetime.now(timezone.utc)
+recent = (now - timedelta(days=1)).isoformat()
+older = (now - timedelta(days=40)).isoformat()
 
-* Review the target release notes, compatibility requirements, and vendor recommendations.
-* Determine whether a patch or full upgrade is appropriate based on security fixes, functional changes, compatibility, and recovery risk.
-* Document the justification for the selected upgrade method.
-* Identify any changes requiring additional preparation, including Java upgrades, database migrations, and Windows service configuration.
-* Complete testing in the appropriate non-production environment before implementing the production change.
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
 
-Upgrade Strategy: [Patch / Full Upgrade]
+    inventory = folder / "inventory.csv"
+    activity = folder / "activity.csv"
 
-Reason for Selection: [Document justification]
+    inventory.write_text(
+        "Public ID,CM Status\n"
+        "app1,Enabled\n"
+        "app2,Unknown\n"
+        "app3,Enabled\n"
+        "app4,Not Configured\n",
+        encoding="utf-8",
+    )
 
-Maintenance Window and Scheduling
+    activity.write_text(
+        "Public ID,History Status,CM Activity Observed,Last CM Evaluation\n"
+        f"app1,Retrieved,Yes,{recent}\n"
+        f"app3,Retrieved,Yes,{older}\n"
+        "app4,Retrieved,no in returned history,\n",
+        encoding="utf-8",
+    )
 
-Prior to scheduling the upgrade:
+    result = subprocess.run(
+        [sys.executable, str(script), str(inventory), str(activity)],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+    )
 
-* [ ]	Review holidays, weekends, and applicable maintenance blackout periods.
-* [ ]	Ensure the upgrade does not conflict with other scheduled ESF application or infrastructure changes.
-* [ ]	Coordinate with teams responsible for dependent services.
-* [ ]	Confirm sufficient time for implementation, testing, and recovery.
-* [ ]	Verify that technical support and recovery personnel will be available throughout the maintenance window.
-* [ ]	Review the applicable infrastructure restoration SLA.
+    print("STDOUT:")
+    print(result.stdout)
+    print("STDERR:")
+    print(result.stderr)
 
-Maintenance Window: [Date / Time / Time Zone]
+    result.check_returncode()
 
-Expected Outage Duration: [Duration]
+    metrics = json.loads(
+        (folder / "cm_metrics.json").read_text(encoding="utf-8")
+    )
 
-Recovery Deadline: [Time]
+    assert metrics["total_applications"] == 4
+    assert metrics["cm_configured"] == 2
+    assert metrics["cm_configuration_unknown"] == 1
+    assert metrics["cm_activity_observed"] == 2
+    assert metrics["cm_active_last_30_days"] == 1
+    assert metrics["history_unknown"] == 1
+    assert metrics["missing_cm_dates"] == 0
+    assert metrics["activity_rows_missing"] == 1
+    assert metrics["unexpected_activity_rows"] == 0
 
-Roles, Responsibilities, and Technical Readiness
+    assert "Warning: Application inventories do not match." in result.stderr
+    assert "Warning: Some application activity" in result.stderr
+    assert "Warning:" not in result.stdout
 
-The upgrade must be performed by an engineer familiar with the Sonatype IQ environment and the approved upgrade procedure.
-
-Before executing the upgrade:
-
-* [ ]	Confirm the assigned engineer has reviewed and understands the documented upgrade instructions.
-* [ ]	Review any unfamiliar commands, database operations, or configuration changes with an experienced team member.
-* [ ]	Confirm the availability of senior engineering support.
-* [ ]	Identify infrastructure and database recovery contacts.
-* [ ]	Verify all required permissions and access are available.
-* [ ]	Identify a primary and backup contact responsible for notifying users of outages, unexpected delays, and restoration.
-* [ ]	Verify that the approved upgrade script or runbook is available and has been reviewed.
-
-Responsibility	Assigned Contact
-Primary Upgrade Engineer	[Name]
-Secondary / Senior Engineer	[Name]
-Application Owner	[Name]
-Product Owner	[Name]
-Database / Infrastructure Support	[Team / Contact]
-User Communications	[Primary / Backup]
-
-Backup, Snapshot, and Recovery Readiness
-
-A recovery plan must be confirmed before executing any production upgrade.
-
-Pre-Upgrade Backup Checklist
-
-* [ ]	Confirm the latest known-good backup is available.
-* [ ]	Confirm the Sonatype IQ installation files and configurations are included.
-* [ ]	Confirm the Sonatype IQ working directory and report data are included.
-* [ ]	Confirm the associated PostgreSQL database has been backed up using an approved method.
-* [ ]	Coordinate database and filesystem backup timing to maintain consistency.
-* [ ]	Confirm the VM snapshot is complete, if applicable.
-* [ ]	Verify sufficient storage is available for the upgrade and potential recovery.
-* [ ]	Confirm the backup location and access permissions.
-* [ ]	Verify the documented recovery procedure and responsible recovery team.
-
-Backup Completion Time: [Timestamp]
-
-Snapshot Reference: [Reference]
-
-Database Backup Reference: [Reference]
-
-Recovery Owner: [Name / Team]
-
-Estimated Recovery Time: [Duration]
-
-A VM snapshot or application JAR backup alone must not be assumed to provide complete application recovery. Restoration must account for the compatible database, application binaries, configuration, and application data.
-
-Go / No-Go Decision and Rollback Criteria
-
-The production upgrade may proceed only after the required pre-upgrade checks have been completed successfully.
-
-Go Criteria
-
-* [ ]	Test environment upgrade completed successfully.
-* [ ]	Production prerequisites and compatibility requirements verified.
-* [ ]	Required backups and recovery arrangements confirmed.
-* [ ]	Maintenance window and change authorization approved.
-* [ ]	Primary engineer and technical support contacts available.
-* [ ]	Application and system health checks completed.
-* [ ]	Recovery procedure and escalation contacts confirmed.
-
-Go / No-Go Approval: [Approver / Date]
-
-Rollback Decision Criteria
-
-Stop the upgrade and initiate the approved escalation or recovery process if:
-
-* The application fails to start or cannot complete its upgrade migration.
-* Critical application functions fail validation.
-* Unexpected database or configuration errors occur.
-* Recovery cannot be completed within the approved maintenance window.
-* A significant operational issue is identified that prevents safe continuation.
-
-The designated decision authority must approve the appropriate rollback or recovery action. Recovery must follow the documented procedure and restore compatible versions of all affected components.
-
-Lessons Learned From the GitHub 3.14.17 Upgrade Postmortem
-
-The August 2025 GitHub 3.14.17 hot patch incident identified several process improvements applicable to Sonatype IQ upgrade activities.
-
-The following preventive controls have been incorporated:
-
-1. Upgrade Method Selection: Evaluate whether a patch or full upgrade is the safer and more appropriate approach.
-2. Procedure Compliance: Ensure required steps are completed in their approved sequence. Any deviations must be reviewed before proceeding.
-3. Scheduling: Account for holidays, weekends, blackout periods, and applicable restoration SLAs.
-4. Engineer Readiness: Confirm the engineer understands the procedure and has access to experienced technical support.
-5. Recovery Preparation: Verify backups, snapshots, restoration procedures, and recovery ownership before production execution.
-6. Communication: Establish responsible contacts for outage notifications and status updates.
-7. Validation: Verify the application and monitoring systems accurately reflect service availability after the upgrade.
-
-These controls are intended to reduce the likelihood of unsuccessful upgrades and minimize service interruptions when unexpected issues occur.
-
-Reference: ESF Blameless Postmortem, 20250829 GitHub 3.14.17 Hot Patch Upgrade.
-
-Procedure Review, Approval, and Training
-
-The Sonatype IQ upgrade procedure must be reviewed by the application and product owners prior to final approval.
-
-Review and Approval
-
-Reviewer	Status	Date
-Application Owner	Pending	TBD
-Product Owner	Pending	TBD
-Technical Reviewer	Pending	TBD
-
-Team Review and Training
-
-* [ ]	Review the procedure with the ESF team.
-* [ ]	Incorporate feedback from application and product owners.
-* [ ]	Confirm the approved execution script or runbook is linked.
-* [ ]	Review escalation and recovery responsibilities.
-* [ ]	Publish the approved procedure in Confluence.
-* [ ]	Conduct a team walkthrough or training session.
-* [ ]	Record training completion or team acknowledgement.
-* [ ]	Link the approved procedure to Jira NGA-10168.
-
-Procedure Approval Date: [Date]
-
-Team Review / Training Date: [Date]
-
-Final Document Version: [Version]
+    print("PASS: All metrics and stderr assertions passed.")
+PY
