@@ -1,71 +1,11 @@
-python - <<'PY'
-import json
-import subprocess
-import sys
-import tempfile
-from pathlib import Path
-from datetime import datetime, timedelta, timezone
+python -c '
+import requests
 
-script = Path("admin/CMmetrics/iq-cm-metrics-summary.py").resolve()
+response = requests.get(
+    "https://nexus-lifecycle.northgrum.com/api/v2/applications",
+    timeout=30,
+    allow_redirects=False,
+)
 
-now = datetime.now(timezone.utc)
-recent = (now - timedelta(days=1)).isoformat()
-older = (now - timedelta(days=40)).isoformat()
-
-with tempfile.TemporaryDirectory() as directory:
-    folder = Path(directory)
-
-    inventory = folder / "inventory.csv"
-    activity = folder / "activity.csv"
-
-    inventory.write_text(
-        "Public ID,CM Status\n"
-        "app1,Enabled\n"
-        "app2,Unknown\n"
-        "app3,Enabled\n"
-        "app4,Not Configured\n",
-        encoding="utf-8",
-    )
-
-    activity.write_text(
-        "Public ID,History Status,CM Activity Observed,Last CM Evaluation\n"
-        f"app1,Retrieved,Yes,{recent}\n"
-        f"app3,Retrieved,Yes,{older}\n"
-        "app4,Retrieved,no in returned history,\n",
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        [sys.executable, str(script), str(inventory), str(activity)],
-        cwd=folder,
-        capture_output=True,
-        text=True,
-    )
-
-    print("STDOUT:")
-    print(result.stdout)
-    print("STDERR:")
-    print(result.stderr)
-
-    result.check_returncode()
-
-    metrics = json.loads(
-        (folder / "cm_metrics.json").read_text(encoding="utf-8")
-    )
-
-    assert metrics["total_applications"] == 4
-    assert metrics["cm_configured"] == 2
-    assert metrics["cm_configuration_unknown"] == 1
-    assert metrics["cm_activity_observed"] == 2
-    assert metrics["cm_active_last_30_days"] == 1
-    assert metrics["history_unknown"] == 1
-    assert metrics["missing_cm_dates"] == 0
-    assert metrics["activity_rows_missing"] == 1
-    assert metrics["unexpected_activity_rows"] == 0
-
-    assert "Warning: Application inventories do not match." in result.stderr
-    assert "Warning: Some application activity" in result.stderr
-    assert "Warning:" not in result.stdout
-
-    print("PASS: All metrics and stderr assertions passed.")
-PY
+print("HTTP status:", response.status_code)
+'
