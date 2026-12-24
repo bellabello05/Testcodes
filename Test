@@ -1,18 +1,26 @@
-python -c '
+import csv
 import getpass
+import os
+import sys
+import time
 from urllib.parse import quote
 
 import requests
 
 BASE_URL = "https://nexus-lifecycle.northgrum.com"
+IQ_ERRORS = (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError)
 
-username = input("Sonatype token user: ")
-password = getpass.getpass("Sonatype token password: ")
+COLUMNS = [
+    "Application",
+    "Public ID",
+    "Organization",
+    "Organization Path",
+    "CM Status",
+    "Stage",
+    "Configuration",
+    "Configured By",
+]
 
-test_apps = {
-    "bioservices",
-    "apptainer-1.4.1-1.src.rpm",
-}
 
 def get_data(session, endpoint):
     response = session.get(
@@ -21,108 +29,180 @@ def get_data(session, endpoint):
         allow_redirects=False,
     )
 
-    print("HTTP status:", response.status_code)
-    response.raise_for_status()
-
     if response.status_code != 200:
-        raise RuntimeError("Unexpected HTTP response")
+        raise RuntimeError(f"HTTP {response.status_code}")
 
-    return response.json()
+    data = response.json()
+
+    if not isinstance(data, dict):
+        raise TypeError("Expected a JSON object from Sonatype IQ")
+
+    return data
 
 
-with requests.Session() as session:
-    session.auth = (username, password)
-    session.headers.update({"Accept": "application/json"})
+def check_monitoring(data):
+    owners = data.get("policyMonitoringByOwner")
 
-    print("\nTesting application inventory")
+    if not isinstance(owners, list) or not owners:
+        return "Unknown", "", "", ""
 
-    applications = get_data(
-        session,
-        "/api/v2/applications",
-    )["applications"]
+    for index, owner in enumerate(owners):
+        if not isinstance(owner, dict):
+            return "Unknown", "", "", ""
 
-    print("Total applications:", len(applications))
+        settings = owner.get("policyMonitorings")
 
-    found = set()
+        if not isinstance(settings, list):
+            return "Unknown", "", "", ""
+
+        if settings:
+            if len(settings) != 1 or not isinstance(settings[0], dict):
+                return "Unknown", "", "", ""
+
+            stage = settings[0].get("stageTypeId")
+
+            if not isinstance(stage, str) or not stage.strip():
+                return "Unknown", "", "", ""
+
+            source = owner.get("ownerName", "")
+            config_type = "Direct" if index == 0 else "Inherited"
+
+            return "Enabled", stage, config_type, source
+
+    return "Not Configured", "", "", ""
+
+
+def get_inventory(session, test_public_ids):
+    applications = get_data(session, "/api/v2/applications")["applications"]
+
+    if not isinstance(applications, list):
+        raise TypeError("Expected a list of applications")
+
+    print(f"Found {len(applications)} applications")
+
+    results = []
+    seen = set()
 
     for app in applications:
-        public_id = app["publicId"]
+        if not isinstance(app, dict):
+            raise TypeError("Invalid application record")
 
-        if public_id not in test_apps:
+        public_id = app.get("publicId") or ""
+
+        if test_public_ids and public_id not in test_public_ids:
             continue
 
-        found.add(public_id)
-        app_id = app["id"]
+        row = {
+            "Application": app.get("name", ""),
+            "Public ID": public_id,
+            "CM Status": "Unknown",
+        }
 
-        print("\nApplication:", public_id)
+        results.append(row)
 
-        print("\nTesting CM configuration")
+        if not public_id:
+            print("Warning: Missing application public ID", file=sys.stderr)
+            continue
 
-        endpoint = (
-            "/rest/policyMonitoring/application/"
-            + quote(public_id, safe="")
-            + "/applicable"
-        )
+        if public_id in seen:
+            raise ValueError(f"Duplicate public ID: {public_id}")
 
-        config = get_data(session, endpoint)
-        owners = config["policyMonitoringByOwner"]
+        seen.add(public_id)
 
-        if not isinstance(owners, list) or not owners:
-            raise ValueError("Invalid monitoring owner data")
+        try:
+            endpoint = (
+                "/rest/policyMonitoring/application/"
+                + quote(public_id, safe="")
+                + "/applicable"
+            )
 
-        for index, owner in enumerate(owners):
-            settings = owner["policyMonitorings"]
+            data = get_data(session, endpoint)
 
-            if not isinstance(settings, list):
-                raise ValueError("Invalid monitoring settings")
+            status, stage, config_type, source = check_monitoring(data)
 
-            if settings:
-                if len(settings) != 1:
-                    raise ValueError("Unexpected monitoring settings")
+            owners = data["policyMonitoringByOwner"]
 
-                stage = settings[0]["stageTypeId"]
+            organizations = [
+                owner["ownerName"] for owner in owners[1:]
+            ]
 
-                if not isinstance(stage, str) or not stage.strip():
-                    raise ValueError("Invalid monitoring stage")
+            row["Organization Path"] = " / ".join(reversed(organizations))
+            row["Organization"] = organizations[0] if organizations else ""
+            row["CM Status"] = status
+            row["Stage"] = stage
+            row["Configuration"] = config_type
+            row["Configured By"] = source
 
-                print("CM Status: Enabled")
-                print("Stage:", stage)
-                print(
-                    "Configuration:",
-                    "Direct" if index == 0 else "Inherited",
-                )
-                print("Configured By:", owner.get("ownerName"))
-                break
-        else:
-            print("CM Status: Not Configured")
+            print(f"{public_id}: {status} {stage} {config_type}")
 
-        print("\nTesting evaluation history")
+        except IQ_ERRORS as error:
+            print(f"Error checking {public_id}: {error}", file=sys.stderr)
 
-        endpoint = (
-            "/api/v2/reports/applications/"
-            + quote(app_id, safe="")
-            + "/history?limit=100"
-        )
+        time.sleep(0.25)
 
-        history = get_data(session, endpoint)
-        reports = history["reports"]
+    missing = test_public_ids - seen
 
-        if not isinstance(reports, list):
-            raise ValueError("Invalid evaluation history")
+    if missing:
+        raise ValueError(f"Test applications not found: {sorted(missing)}")
 
-        monitoring = [
-            report for report in reports
-            if report.get("isForMonitoring") is True
-        ]
+    return results
 
-        print("Evaluations returned:", len(reports))
-        print("CM evaluations returned:", len(monitoring))
-        print("CM activity observed:", bool(monitoring))
 
-    if found != test_apps:
-        raise RuntimeError(
-            f"Applications not found: {test_apps - found}"
-        )
+def main():
+    username = os.getenv("IQ_TOKEN_USER")
+    password = os.getenv("IQ_TOKEN_PASSWORD")
 
-    print("\nPASS: All three API endpoints responded successfully")
-'
+    if not username or not password:
+        if not sys.stdin.isatty():
+            raise SystemExit("Sonatype credentials are not configured")
+
+        username = input("token user: ").strip()
+        password = getpass.getpass("token pw: ")
+
+    test_public_ids = {
+        item.strip()
+        for item in os.getenv("CM_TEST_PUBLIC_IDS", "").split(",")
+        if item.strip()
+    }
+
+    output_csv = os.getenv("CM_OUTPUT_CSV", "iq_cm_inventory.csv")
+
+    with requests.Session() as session:
+        session.auth = (username, password)
+        session.headers["Accept"] = "application/json"
+
+        try:
+            results = get_inventory(session, test_public_ids)
+        except IQ_ERRORS as error:
+            raise SystemExit(f"Unable to collect inventory: {error}") from error
+
+    enabled = sum(row["CM Status"] == "Enabled" for row in results)
+    not_configured = sum(row["CM Status"] == "Not Configured" for row in results)
+    unknown = sum(row["CM Status"] == "Unknown" for row in results)
+
+    direct = sum(row.get("Configuration") == "Direct" for row in results)
+    inherited = sum(row.get("Configuration") == "Inherited" for row in results)
+
+    if (
+        enabled + not_configured + unknown != len(results)
+        or direct + inherited != enabled
+    ):
+        raise RuntimeError("CM counts do not match the inventory")
+
+    print("\nContinuous Monitoring Summary")
+    print(f"Total applications: {len(results)}")
+    print(f"  Direct: {direct}")
+    print(f"  Inherited: {inherited}")
+    print(f"  Not Configured: {not_configured}")
+    print(f"  Unknown: {unknown}")
+
+    with open(output_csv, "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(results)
+
+    print(f"\nReport saved to {output_csv}")
+
+
+if __name__ == "__main__":
+    main()
