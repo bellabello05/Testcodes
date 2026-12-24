@@ -2,206 +2,161 @@ import csv
 import getpass
 import os
 import sys
-import time
+from datetime import datetime
 from urllib.parse import quote
 
 import requests
 
 BASE_URL = "https://nexus-lifecycle.northgrum.com"
 IQ_ERRORS = (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError)
-
 COLUMNS = [
     "Application",
     "Public ID",
-    "Organization",
-    "Organization Path",
-    "CM Status",
-    "Stage",
-    "Configuration",
-    "Configured By",
+    "History Status",
+    "Evaluations Returned",
+    "Last Evaluation",
+    "Last Evaluation Stage",
+    "Last Trigger Type",
+    "Last Non-CM Evaluation",
+    "CM Activity Observed",
+    "CM Evaluations Returned",
+    "Last CM Evaluation",
+    "Trigger Types Observed",
+    "Has Evaluation History",
 ]
 
 
 def get_data(session, endpoint):
-    response = session.get(
-        BASE_URL + endpoint,
-        timeout=30,
-        allow_redirects=False,
-    )
-
+    response = session.get(BASE_URL + endpoint, timeout=30, allow_redirects=False)
     if response.status_code != 200:
         raise RuntimeError(f"HTTP {response.status_code}")
 
     data = response.json()
-
     if not isinstance(data, dict):
         raise TypeError("Expected a JSON object from Sonatype IQ")
-
     return data
 
 
-def check_monitoring(data):
-    owners = data.get("policyMonitoringByOwner")
+def latest_record(records):
+    def evaluation_time(record):
+        date = record["evaluationDate"]
+        if sys.version_info < (3, 11) and date.endswith("Z"):
+            date = date[:-1] + "+00:00"
+        return datetime.fromisoformat(date).timestamp()
 
-    if not isinstance(owners, list) or not owners:
-        return "Unknown", "", "", ""
-
-    for index, owner in enumerate(owners):
-        if not isinstance(owner, dict):
-            return "Unknown", "", "", ""
-
-        settings = owner.get("policyMonitorings")
-
-        if not isinstance(settings, list):
-            return "Unknown", "", "", ""
-
-        if settings:
-            if len(settings) != 1 or not isinstance(settings[0], dict):
-                return "Unknown", "", "", ""
-
-            stage = settings[0].get("stageTypeId")
-
-            if not isinstance(stage, str) or not stage.strip():
-                return "Unknown", "", "", ""
-
-            source = owner.get("ownerName", "")
-            config_type = "Direct" if index == 0 else "Inherited"
-
-            return "Enabled", stage, config_type, source
-
-    return "Not Configured", "", "", ""
+    return max(records, key=evaluation_time, default={})
 
 
-def get_inventory(session, test_public_ids):
-    applications = get_data(session, "/api/v2/applications")["applications"]
+def get_activity(session, internal_id):
+    endpoint = (
+        "/api/v2/reports/applications/"
+        + quote(internal_id, safe="")
+        + "/history?limit=100"
+    )
+    evaluations = get_data(session, endpoint)["reports"]
+    if not isinstance(evaluations, list):
+        raise TypeError("invalid evaluation history")
 
-    if not isinstance(applications, list):
-        raise TypeError("Expected a list of applications")
+    if any(
+        not isinstance(e, dict)
+        or not isinstance(e.get("evaluationDate"), str)
+        or not isinstance(e.get("isForMonitoring"), bool)
+        for e in evaluations
+    ):
+        raise ValueError("missing or invalid evaluation fields")
 
-    print(f"Found {len(applications)} applications")
+    cm_records = [e for e in evaluations if e["isForMonitoring"] is True]
+    non_cm_records = [e for e in evaluations if e["isForMonitoring"] is False]
 
-    results = []
-    seen = set()
+    latest = latest_record(evaluations)
+    latest_cm = latest_record(cm_records)
+    latest_non_cm = latest_record(non_cm_records)
 
-    for app in applications:
-        if not isinstance(app, dict):
-            raise TypeError("Invalid application record")
+    trigger_types = sorted(
+        {str(e["scanTriggerType"]) for e in evaluations if e.get("scanTriggerType")}
+    )
 
-        public_id = app.get("publicId") or ""
-
-        if test_public_ids and public_id not in test_public_ids:
-            continue
-
-        row = {
-            "Application": app.get("name", ""),
-            "Public ID": public_id,
-            "CM Status": "Unknown",
-        }
-
-        results.append(row)
-
-        if not public_id:
-            print("Warning: Missing application public ID", file=sys.stderr)
-            continue
-
-        if public_id in seen:
-            raise ValueError(f"Duplicate public ID: {public_id}")
-
-        seen.add(public_id)
-
-        try:
-            endpoint = (
-                "/rest/policyMonitoring/application/"
-                + quote(public_id, safe="")
-                + "/applicable"
-            )
-
-            data = get_data(session, endpoint)
-
-            status, stage, config_type, source = check_monitoring(data)
-
-            owners = data["policyMonitoringByOwner"]
-
-            organizations = [
-                owner["ownerName"] for owner in owners[1:]
-            ]
-
-            row["Organization Path"] = " / ".join(reversed(organizations))
-            row["Organization"] = organizations[0] if organizations else ""
-            row["CM Status"] = status
-            row["Stage"] = stage
-            row["Configuration"] = config_type
-            row["Configured By"] = source
-
-            print(f"{public_id}: {status} {stage} {config_type}")
-
-        except IQ_ERRORS as error:
-            print(f"Error checking {public_id}: {error}", file=sys.stderr)
-
-        time.sleep(0.25)
-
-    missing = test_public_ids - seen
-
-    if missing:
-        raise ValueError(f"Test applications not found: {sorted(missing)}")
-
-    return results
+    return {
+        "History Status": "Retrieved",
+        "Evaluations Returned": len(evaluations),
+        "Last Evaluation": latest.get("evaluationDate", ""),
+        "Last Evaluation Stage": latest.get("stage", ""),
+        "Last Trigger Type": latest.get("scanTriggerType", ""),
+        "Last Non-CM Evaluation": latest_non_cm.get("evaluationDate", ""),
+        "CM Activity Observed": "Yes" if cm_records else "no in returned history",
+        "CM Evaluations Returned": len(cm_records),
+        "Last CM Evaluation": latest_cm.get("evaluationDate", ""),
+        "Trigger Types Observed": ", ".join(trigger_types),
+        "Has Evaluation History": "Yes" if evaluations else "No",
+    }
 
 
 def main():
     username = os.getenv("IQ_TOKEN_USER")
     password = os.getenv("IQ_TOKEN_PASSWORD")
-
     if not username or not password:
         if not sys.stdin.isatty():
             raise SystemExit("Sonatype credentials are not configured")
-
         username = input("token user: ").strip()
         password = getpass.getpass("token pw: ")
 
-    test_public_ids = {
+    test_ids = {
         item.strip()
         for item in os.getenv("CM_TEST_PUBLIC_IDS", "").split(",")
         if item.strip()
     }
-
-    output_csv = os.getenv("CM_OUTPUT_CSV", "iq_cm_inventory.csv")
+    output_file = os.getenv("CM_OUTPUT_CSV", "iq_cm_activity.csv")
 
     with requests.Session() as session:
         session.auth = (username, password)
         session.headers["Accept"] = "application/json"
 
         try:
-            results = get_inventory(session, test_public_ids)
+            applications = get_data(session, "/api/v2/applications")["applications"]
+            if not isinstance(applications, list) or not all(
+                isinstance(app, dict) for app in applications
+            ):
+                raise TypeError("Expected a list of applications")
         except IQ_ERRORS as error:
-            raise SystemExit(f"Unable to collect inventory: {error}") from error
+            raise SystemExit(f"Unable to list applications: {error}") from error
 
-    enabled = sum(row["CM Status"] == "Enabled" for row in results)
-    not_configured = sum(row["CM Status"] == "Not Configured" for row in results)
-    unknown = sum(row["CM Status"] == "Unknown" for row in results)
+        print(f"Found {len(applications)} applications")
+        if test_ids:
+            applications = [
+                app for app in applications if app.get("publicId") in test_ids
+            ]
+            missing = test_ids - {app["publicId"] for app in applications}
+            if missing:
+                raise SystemExit(f"Test applications not found: {sorted(missing)}")
 
-    direct = sum(row.get("Configuration") == "Direct" for row in results)
-    inherited = sum(row.get("Configuration") == "Inherited" for row in results)
+        with open(output_file, "w", newline="", encoding="utf-8-sig") as file:
+            writer = csv.DictWriter(file, fieldnames=COLUMNS)
+            writer.writeheader()
 
-    if (
-        enabled + not_configured + unknown != len(results)
-        or direct + inherited != enabled
-    ):
-        raise RuntimeError("CM counts do not match the inventory")
+            for app in applications:
+                public_id = app.get("publicId", "")
+                row = {
+                    "Application": app.get("name", ""),
+                    "Public ID": public_id,
+                    "History Status": "Unknown",
+                    "CM Activity Observed": "Unknown",
+                    "Has Evaluation History": "Unknown",
+                }
 
-    print("\nContinuous Monitoring Summary")
-    print(f"Total applications: {len(results)}")
-    print(f"  Direct: {direct}")
-    print(f"  Inherited: {inherited}")
-    print(f"  Not Configured: {not_configured}")
-    print(f"  Unknown: {unknown}")
+                try:
+                    row.update(get_activity(session, app["id"]))
+                except IQ_ERRORS as error:
+                    print(f"Error checking {public_id}: {error}", file=sys.stderr)
 
-    with open(output_csv, "w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
-        writer.writeheader()
-        writer.writerows(results)
+                writer.writerow(row)
+                file.flush()
+                print(
+                    f"{public_id}: "
+                    f"Scan History = {row['Has Evaluation History']}, "
+                    f"CM Activity = {row['CM Activity Observed']}"
+                )
 
-    print(f"\nReport saved to {output_csv}")
+    print(f"Report saved to {output_file}")
 
 
 if __name__ == "__main__":
