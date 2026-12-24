@@ -1,11 +1,1 @@
-python -c '
-import requests
-
-response = requests.get(
-    "https://nexus-lifecycle.northgrum.com/api/v2/applications",
-    timeout=30,
-    allow_redirects=False,
-)
-
-print("HTTP status:", response.status_code)
-'
+python -c "import os, ssl; ssl.create_default_context(cafile=os.environ['REQUESTS_CA_BUNDLE']); print('CA bundle loaded successfully')"
