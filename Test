@@ -1,23 +1,128 @@
-python - <<'PY'
+python -c '
 import getpass
+from urllib.parse import quote
+
 import requests
+
+BASE_URL = "https://nexus-lifecycle.northgrum.com"
 
 username = input("Sonatype token user: ")
 password = getpass.getpass("Sonatype token password: ")
 
-response = requests.get(
-    "https://nexus-lifecycle.northgrum.com/api/v2/applications",
-    auth=(username, password),
-    headers={"Accept": "application/json"},
-    timeout=30,
-    allow_redirects=False,
-)
+test_apps = {
+    "bioservices",
+    "apptainer-1.4.1-1.src.rpm",
+}
 
-print("HTTP status:", response.status_code)
-response.raise_for_status()
+def get_data(session, endpoint):
+    response = session.get(
+        BASE_URL + endpoint,
+        timeout=30,
+        allow_redirects=False,
+    )
 
-applications = response.json()["applications"]
+    print("HTTP status:", response.status_code)
+    response.raise_for_status()
 
-print("Total applications:", len(applications))
-print("PASS: Authenticated Requests API access")
-PY
+    if response.status_code != 200:
+        raise RuntimeError("Unexpected HTTP response")
+
+    return response.json()
+
+
+with requests.Session() as session:
+    session.auth = (username, password)
+    session.headers.update({"Accept": "application/json"})
+
+    print("\nTesting application inventory")
+
+    applications = get_data(
+        session,
+        "/api/v2/applications",
+    )["applications"]
+
+    print("Total applications:", len(applications))
+
+    found = set()
+
+    for app in applications:
+        public_id = app["publicId"]
+
+        if public_id not in test_apps:
+            continue
+
+        found.add(public_id)
+        app_id = app["id"]
+
+        print("\nApplication:", public_id)
+
+        print("\nTesting CM configuration")
+
+        endpoint = (
+            "/rest/policyMonitoring/application/"
+            + quote(public_id, safe="")
+            + "/applicable"
+        )
+
+        config = get_data(session, endpoint)
+        owners = config["policyMonitoringByOwner"]
+
+        if not isinstance(owners, list) or not owners:
+            raise ValueError("Invalid monitoring owner data")
+
+        for index, owner in enumerate(owners):
+            settings = owner["policyMonitorings"]
+
+            if not isinstance(settings, list):
+                raise ValueError("Invalid monitoring settings")
+
+            if settings:
+                if len(settings) != 1:
+                    raise ValueError("Unexpected monitoring settings")
+
+                stage = settings[0]["stageTypeId"]
+
+                if not isinstance(stage, str) or not stage.strip():
+                    raise ValueError("Invalid monitoring stage")
+
+                print("CM Status: Enabled")
+                print("Stage:", stage)
+                print(
+                    "Configuration:",
+                    "Direct" if index == 0 else "Inherited",
+                )
+                print("Configured By:", owner.get("ownerName"))
+                break
+        else:
+            print("CM Status: Not Configured")
+
+        print("\nTesting evaluation history")
+
+        endpoint = (
+            "/api/v2/reports/applications/"
+            + quote(app_id, safe="")
+            + "/history?limit=100"
+        )
+
+        history = get_data(session, endpoint)
+        reports = history["reports"]
+
+        if not isinstance(reports, list):
+            raise ValueError("Invalid evaluation history")
+
+        monitoring = [
+            report for report in reports
+            if report.get("isForMonitoring") is True
+        ]
+
+        print("Evaluations returned:", len(reports))
+        print("CM evaluations returned:", len(monitoring))
+        print("CM activity observed:", bool(monitoring))
+
+    if found != test_apps:
+        raise RuntimeError(
+            f"Applications not found: {test_apps - found}"
+        )
+
+    print("\nPASS: All three API endpoints responded successfully")
+'
